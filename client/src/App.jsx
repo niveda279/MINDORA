@@ -1,39 +1,88 @@
-import { Navigate, Route, Routes } from 'react-router-dom';
-import { useAuth, homeFor } from './lib/auth.jsx';
-import Layout from './components/Layout.jsx';
-import Login from './pages/Login.jsx';
-import StudentHome from './pages/StudentHome.jsx';
-import CheckIn from './pages/CheckIn.jsx';
-import Nudge from './pages/Nudge.jsx';
-import Consent from './pages/Consent.jsx';
-import HelpNow from './pages/HelpNow.jsx';
-import MentorCases from './pages/MentorCases.jsx';
-import CaseDetail from './pages/CaseDetail.jsx';
-import Admin from './pages/Admin.jsx';
+import { lazy, Suspense } from 'react';
+import { Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom';
+import { useAuth, HOME_FOR } from './lib/auth.jsx';
+import { AppShell } from './components/AppShell.jsx';
+import { Spinner } from './components/ui.jsx';
+import Home from './home/Home.jsx';
+import { Login, Register } from './pages/shared/Auth.jsx';
+import NotFound from './pages/shared/NotFound.jsx';
 
-function RequireRole({ role, children }) {
-  const { user } = useAuth();
-  if (!user) return <Navigate to="/" replace />;
-  if (user.role !== role) return <Navigate to={homeFor(user)} replace />;
-  return children;
+const StudentOverview = lazy(() => import('./pages/student/Overview.jsx'));
+const StudentCheckIn = lazy(() => import('./pages/student/CheckIn.jsx'));
+const StudentInsights = lazy(() => import('./pages/student/Insights.jsx'));
+const StudentSupport = lazy(() => import('./pages/student/Support.jsx'));
+const StudentTrends = lazy(() => import('./pages/student/Trends.jsx'));
+const StudentJournal = lazy(() => import('./pages/student/Journal.jsx'));
+const StudentPrivacy = lazy(() => import('./pages/student/Privacy.jsx'));
+const StaffCases = lazy(() => import('./pages/shared/StaffCases.jsx'));
+const CaseWorkspace = lazy(() => import('./pages/shared/CaseWorkspace.jsx'));
+const Mentees = lazy(() => import('./pages/mentor/Mentees.jsx'));
+const Appointments = lazy(() => import('./pages/counsellor/Appointments.jsx'));
+const Availability = lazy(() => import('./pages/counsellor/Availability.jsx'));
+const AdminInsights = lazy(() => import('./pages/admin/Insights.jsx'));
+const AdminStaff = lazy(() => import('./pages/admin/Staff.jsx'));
+const AdminSettings = lazy(() => import('./pages/admin/Settings.jsx'));
+const AdminAudit = lazy(() => import('./pages/admin/Audit.jsx'));
+
+function RequireRole({ role }) {
+  const { user, loading } = useAuth();
+  const location = useLocation();
+  if (loading) return <Spinner />;
+  if (!user) return <Navigate to={`/login?next=${encodeURIComponent(location.pathname)}`} replace />;
+  if (user.role !== role) return <Navigate to={HOME_FOR[user.role]} replace />;
+  return (
+    <Suspense fallback={<Spinner />}>
+      <Outlet />
+    </Suspense>
+  );
 }
 
 export default function App() {
-  const { user } = useAuth();
   return (
     <Routes>
-      <Route path="/" element={user ? <Navigate to={homeFor(user)} replace /> : <Login />} />
-      <Route element={<Layout />}>
-        <Route path="/student" element={<RequireRole role="student"><StudentHome /></RequireRole>} />
-        <Route path="/student/check-in" element={<RequireRole role="student"><CheckIn /></RequireRole>} />
-        <Route path="/student/nudge" element={<RequireRole role="student"><Nudge /></RequireRole>} />
-        <Route path="/student/consent" element={<RequireRole role="student"><Consent /></RequireRole>} />
-        <Route path="/student/help-now" element={<RequireRole role="student"><HelpNow /></RequireRole>} />
-        <Route path="/mentor" element={<RequireRole role="mentor"><MentorCases /></RequireRole>} />
-        <Route path="/mentor/cases/:id" element={<RequireRole role="mentor"><CaseDetail /></RequireRole>} />
-        <Route path="/admin" element={<RequireRole role="admin"><Admin /></RequireRole>} />
+      <Route path="/" element={<Home />} />
+      <Route path="/login" element={<Login />} />
+      <Route path="/register" element={<Register />} />
+
+      <Route element={<RequireRole role="student" />}>
+        <Route element={<AppShell />}>
+          <Route path="/student" element={<StudentOverview />} />
+          <Route path="/student/check-in" element={<StudentCheckIn />} />
+          <Route path="/student/insights" element={<StudentInsights />} />
+          <Route path="/student/support" element={<StudentSupport />} />
+          <Route path="/student/trends" element={<StudentTrends />} />
+          <Route path="/student/journal" element={<StudentJournal />} />
+          <Route path="/student/privacy" element={<StudentPrivacy />} />
+        </Route>
       </Route>
-      <Route path="*" element={<Navigate to="/" replace />} />
+
+      <Route element={<RequireRole role="mentor" />}>
+        <Route element={<AppShell />}>
+          <Route path="/mentor" element={<StaffCases />} />
+          <Route path="/mentor/cases/:id" element={<CaseWorkspace />} />
+          <Route path="/mentor/mentees" element={<Mentees />} />
+        </Route>
+      </Route>
+
+      <Route element={<RequireRole role="counsellor" />}>
+        <Route element={<AppShell />}>
+          <Route path="/counsellor" element={<StaffCases />} />
+          <Route path="/counsellor/cases/:id" element={<CaseWorkspace />} />
+          <Route path="/counsellor/appointments" element={<Appointments />} />
+          <Route path="/counsellor/availability" element={<Availability />} />
+        </Route>
+      </Route>
+
+      <Route element={<RequireRole role="admin" />}>
+        <Route element={<AppShell />}>
+          <Route path="/admin" element={<AdminInsights />} />
+          <Route path="/admin/staff" element={<AdminStaff />} />
+          <Route path="/admin/settings" element={<AdminSettings />} />
+          <Route path="/admin/audit" element={<AdminAudit />} />
+        </Route>
+      </Route>
+
+      <Route path="*" element={<NotFound />} />
     </Routes>
   );
 }

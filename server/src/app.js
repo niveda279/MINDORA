@@ -1,34 +1,53 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import express from 'express';
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
-import { authRoutes } from './routes/auth.js';
-import { checkinRoutes } from './routes/checkins.js';
-import { caseRoutes } from './routes/cases.js';
-import { adminRoutes } from './routes/admin.js';
+import helmet from 'helmet';
+import cookieParser from 'cookie-parser';
+import { rateLimit } from 'express-rate-limit';
+import { CLIENT_DIST } from './config.js';
+import authRoutes from './routes/auth.js';
+import publicRoutes from './routes/public.js';
+import studentRoutes from './routes/student.js';
+import staffRoutes from './routes/staff.js';
+import adminRoutes from './routes/admin.js';
+import { errorHandler } from './middleware/validate.js';
 
-export function createApp(store, { clientDist } = {}) {
+export function createApp() {
   const app = express();
-  app.use(express.json({ limit: '50kb' }));
+  app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+  app.use(helmet());
+  app.use(express.json({ limit: '100kb' }));
+  app.use(cookieParser());
 
-  const api = express.Router();
-  api.get('/health', (_req, res) => res.json({ ok: true }));
-  api.use(authRoutes(store));
-  api.use(checkinRoutes(store));
-  api.use(caseRoutes(store));
-  api.use(adminRoutes(store));
-  api.use((_req, res) => res.status(404).json({ error: 'Not found' }));
-  app.use('/api', api);
+  app.use(
+    '/api',
+    rateLimit({
+      windowMs: 60 * 1000,
+      limit: Number(process.env.API_RATE_LIMIT) || 600,
+      standardHeaders: 'draft-8',
+      legacyHeaders: false,
+    }),
+  );
+  app.use('/api', (req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    next();
+  });
 
-  // In production, serve the built React app from the same origin.
-  if (clientDist && existsSync(clientDist)) {
-    app.use(express.static(clientDist));
-    app.use((req, res, next) => (req.method === 'GET' ? res.sendFile(join(clientDist, 'index.html')) : next()));
+  app.get('/api/health', (req, res) => res.json({ ok: true }));
+  app.use('/api/auth', authRoutes);
+  app.use('/api/public', publicRoutes);
+  app.use('/api/student', studentRoutes);
+  app.use('/api/staff', staffRoutes);
+  app.use('/api/admin', adminRoutes);
+  app.use('/api', (req, res) => res.status(404).json({ error: 'Not found.' }));
+
+  // Serve the built client (single URL in production).
+  if (fs.existsSync(path.join(CLIENT_DIST, 'index.html'))) {
+    app.use(express.static(CLIENT_DIST, { index: false, maxAge: '1h' }));
+    app.get(/^\/(?!api\/).*/, (req, res) => res.sendFile(path.join(CLIENT_DIST, 'index.html')));
   }
 
-  app.use((err, _req, res, _next) => {
-    const status = err.status ?? 500;
-    if (status === 500) console.error(err);
-    res.status(status).json({ error: status === 500 ? 'Something went wrong' : err.message });
-  });
+  app.use(errorHandler);
   return app;
 }

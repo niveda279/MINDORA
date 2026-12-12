@@ -1,17 +1,22 @@
-import { existsSync } from 'node:fs';
+import { config } from './config.js';
+import { connectDb, disconnectDb } from './db.js';
 import { createApp } from './app.js';
-import { createStore } from './store/jsonStore.js';
-import { startEscalationCron } from './jobs/escalation.js';
-import { buildSeed } from '../seed/buildSeed.js';
-import { CLIENT_DIST, DB_FILE } from './paths.js';
+import { scheduleEscalation } from './jobs/escalation.js';
+import { getSettings } from './models/index.js';
 
-const firstRun = !existsSync(DB_FILE);
-const store = createStore({ file: DB_FILE, initial: firstRun ? buildSeed() : null });
-if (firstRun) console.log('No data file found; loaded demo seed.');
-
-startEscalationCron(store);
-
-const port = Number(process.env.PORT ?? 4000);
-createApp(store, { clientDist: CLIENT_DIST }).listen(port, () => {
-  console.log(`Mindora API on http://localhost:${port}`);
+await connectDb();
+await getSettings();
+const app = createApp();
+const server = app.listen(config.port, () => {
+  console.log(`[mindora] API listening on http://localhost:${config.port}`);
 });
+const task = scheduleEscalation();
+
+async function shutdown() {
+  task.stop();
+  server.close();
+  await disconnectDb();
+  process.exit(0);
+}
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);

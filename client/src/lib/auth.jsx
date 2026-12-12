@@ -1,33 +1,52 @@
-import { createContext, useContext, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { api } from './api.js';
 
 const AuthContext = createContext(null);
-const KEY = 'mindora.user';
 
-export const homeFor = (user) =>
-  ({ student: '/student', mentor: '/mentor', admin: '/admin' })[user?.role] ?? '/';
+export const HOME_FOR = { student: '/student', mentor: '/mentor', counsellor: '/counsellor', admin: '/admin' };
 
 export function AuthProvider({ children }) {
-  const [user, setUser] = useState(() => {
+  const [user, setUser] = useState(null);
+  const [loading, setLoading] = useState(true);
+
+  const refresh = useCallback(async () => {
     try {
-      return JSON.parse(localStorage.getItem(KEY));
+      const { data } = await api.get('/auth/me');
+      setUser(data.user || null);
     } catch {
-      return null;
+      setUser(null);
+    } finally {
+      setLoading(false);
     }
-  });
+  }, []);
 
-  async function login(userId) {
-    const u = await api.login(userId);
-    localStorage.setItem(KEY, JSON.stringify(u));
-    setUser(u);
-    return u;
-  }
-  function logout() {
-    localStorage.removeItem(KEY);
+  useEffect(() => {
+    refresh();
+    const onExpired = () => setUser(null);
+    window.addEventListener('mindora:session-expired', onExpired);
+    return () => window.removeEventListener('mindora:session-expired', onExpired);
+  }, [refresh]);
+
+  const login = async (email, password) => {
+    const { data } = await api.post('/auth/login', { email, password });
+    setUser(data.user);
+    return data.user;
+  };
+  const register = async (payload) => {
+    const { data } = await api.post('/auth/register', payload);
+    setUser(data.user);
+    return data.user;
+  };
+  const logout = async () => {
+    await api.post('/auth/logout').catch(() => {});
     setUser(null);
-  }
+  };
 
-  return <AuthContext.Provider value={{ user, login, logout }}>{children}</AuthContext.Provider>;
+  return (
+    <AuthContext.Provider value={{ user, loading, login, register, logout, refresh }}>{children}</AuthContext.Provider>
+  );
 }
 
-export const useAuth = () => useContext(AuthContext);
+export function useAuth() {
+  return useContext(AuthContext);
+}

@@ -1,51 +1,58 @@
 import cron from 'node-cron';
-import { ESCALATION_CRON, ESCALATION_HOURS } from '../config.js';
-
-const HOUR_MS = 60 * 60 * 1000;
-const WAITING_STATUSES = ['open', 'assigned', 'reopened'];
-
-/** An ordinary (non-P1) case nobody has responded to within 48h. */
-export function isOverdue(c, now) {
-  if (c.priority === 'P1') return false; // emergencies have their own immediate human path
-  if (!WAITING_STATUSES.includes(c.status)) return false;
-  if (c.respondedAt) return false;
-  const clockStart = new Date(c.reopenedAt ?? c.createdAt).getTime();
-  return now - clockStart >= ESCALATION_HOURS * HOUR_MS;
-}
+import { SupportCase, User, getSettings } from '../models/index.js';
+import { leastLoadedCounsellor, timelineEntry } from '../services/cases.js';
 
 /**
- * The single escalation rule. The cron job calls it with the real time; the
- * "Simulate 48 hours" button calls it with now + 48h. Both run the same logic.
+ * Ordinary cases with no first contact after the configured period (default
+ * 48 h) are escalated. Urgent cases are excluded: they go straight to the whole
+ * counselling team and never wait for this clock.
+ *
+ * - Mentor case → reassigned to the least-loaded counsellor (the student agreed
+ *   to this in the consent statement).
+ * - Counsellor case → reassigned to another counsellor if one is free, and
+ *   marked escalated so administrators see it in the unresolved figures.
  */
-export function runEscalation(store, now = Date.now(), { simulated = false } = {}) {
-  const supervisor = store.users().find((u) => u.role === 'supervisor');
-  const overdue = store.listCases().filter((c) => isOverdue(c, now));
-  const at = new Date().toISOString();
-
-  return overdue.map((c) =>
-    store.updateCase(c.id, {
-      status: 'escalated',
-      escalated: true,
-      escalatedAt: at,
-      escalatedTo: supervisor?.id ?? null,
-      history: [
-        ...(c.history ?? []),
-        {
-          at,
-          type: 'escalated',
-          by: 'system',
-          text: `No response within ${ESCALATION_HOURS} hours. Escalated to ${supervisor?.name ?? 'supervisor'}${simulated ? ' (simulated)' : ''}.`,
-        },
-      ],
-    }),
-  );
-}
-
-export function startEscalationCron(store) {
-  return cron.schedule(ESCALATION_CRON, () => {
-    const escalated = runEscalation(store);
-    if (escalated.length) console.log(`[escalation] escalated ${escalated.length} case(s)`);
+export async function runEscalation(now = new Date()) {
+  const settings = await getSettings();
+  const cutoff = new Date(now.getTime() - settings.escalationHours * 3600000);
+  const due = await SupportCase.find({
+    priority: { $ne: 'urgent' },
+    status: 'New',
+    contactedAt: null,
+    'escalation.escalated': { $ne: true },
+    createdAt: { $lte: cutoff },
   });
+
+  const escalated = [];
+  for (const c of due) {
+    const from = c.assignedTo;
+    const prev = from ? await User.findById(from).select('name role') : null;
+    const target = await leastLoadedCounsellor(c.assignedRole === 'counsellor' ? from : null);
+    const reason = `No first contact within ${settings.escalationHours} hours.`;
+    c.escalation = { escalated: true, at: now, reason, auto: true, from, level: 'counselling-team' };
+    c.priority = 'high';
+    if (target) {
+      c.assignedTo = target._id;
+      c.assignedRole = 'counsellor';
+      if (c.type === 'mentor') c.type = 'counsellor';
+    }
+    c.timeline.push(
+      timelineEntry(
+        null,
+        'escalated',
+        `${reason} ${prev ? `Moved from ${prev.name}` : 'Moved'} to ${target ? target.name : 'the counselling team'} so someone reaches you sooner.`,
+      ),
+    );
+    await c.save();
+    escalated.push({ id: String(c._id), to: target?.name || null });
+  }
+  return { checkedAt: now, escalationHours: settings.escalationHours, escalated };
 }
 
-export const SIMULATED_JUMP_MS = ESCALATION_HOURS * HOUR_MS;
+export function scheduleEscalation() {
+  const task = cron.schedule('*/15 * * * *', () => {
+    runEscalation().catch((err) => console.error('[escalation] run failed', err.message));
+  });
+  runEscalation().catch((err) => console.error('[escalation] initial run failed', err.message));
+  return task;
+}
